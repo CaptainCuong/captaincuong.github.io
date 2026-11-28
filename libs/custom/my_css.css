@@ -369,7 +369,7 @@ a.flag_link:hover {
 .pipeline .step.learned { background: #f3e8ff; color: #4c1d95; border-color: #e1cdfc; }
 .pipeline .arrow { color: rgba(0,0,0,0.35); }
 /* Navbar: one more item (Blogs) still fits on one line */
-@media (min-width: 750px) { .navbar-link { margin-right: 28px; } }
+@media (min-width: 750px) { .navbar-link { margin-right: 22px; letter-spacing: .16rem; } }
 
 /* Metric comparison (blog evaluation section): one row per stage, two bar columns */
 .metric-chart { --bar-old: #a3a29c; --bar-new: #2a78d6; --ink: #0b0b0b; --ink-2: #52514e; --grid: #ececea;
