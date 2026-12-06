@@ -18,22 +18,19 @@ links:
 {% raw %}
 
 <div class="tldr">
-  <p><b>TL;DR.</b> Starting from "threshold the dark pixels", I ended up with a
-  pipeline of three parts:</p>
+  <p><b>TL;DR.</b> "Threshold the dark pixels" turned into a pipeline of three
+  parts, each added to fix a concrete failure:</p>
   <ul>
-    <li><b>Detector:</b> adaptive dark masks with hysteresis, shape and context
-    filters, and a size limit derived from rink geometry.</li>
+    <li><b>Detector:</b> dark masks relative to the ice brightness, grown with
+    hysteresis, then shape, context and size filters.</li>
     <li><b>Player masks:</b> a pretrained person-segmentation model, used only to
     reject candidates on players.</li>
-    <li><b>Tracker:</b> camera-motion compensation, a "must move" rule, fast-puck
-    track start-up, backfill and interpolation.</li>
+    <li><b>Tracker:</b> camera-motion compensation, a "must move" rule, and a
+    speed-aware search that follows fast and briefly hidden pucks.</li>
   </ul>
-  <p>Almost every component exists because of one concrete failure. The
-  sections below follow those failures in order.</p>
-  <p style="margin-bottom:0"><b>Evaluation:</b> my first metric, the share of
-  frames with a detection, went <i>down</i> as the tracker improved. I replaced it
-  with precision, recall and F1 on hand-labelled frames. On that measure every
-  stage pays off: F1 rises from 0.21 to 0.83.</p>
+  <p style="margin-bottom:0"><b>Result:</b> on hand-labelled frames, F1 rises
+  from 0.21 to 0.83. My first metric, the share of frames with a detection,
+  actually went <i>down</i> as the tracker improved (Section 8 explains why).</p>
 </div>
 
 <h4 id="demo">Demo</h4>
@@ -55,28 +52,35 @@ links:
   <li><a href="#pipeline">2. Pipeline at a glance</a></li>
   <li><a href="#detector">3. Candidate detection</a></li>
   <li><a href="#players">4. Player masks</a></li>
-  <li><a href="#motion">5. "Only moving things can be the puck"</a></li>
+  <li><a href="#motion">5. Only moving things can be the puck</a></li>
   <li><a href="#tracking">6. Tracking fast pucks</a></li>
-  <li><a href="#size">7. A size prior from rink geometry</a></li>
-  <li><a href="#fixes">8. Every failure and its fix</a></li>
-  <li><a href="#evaluation">9. Evaluation: measuring the right thing</a></li>
-  <li><a href="#limits">10. Limitations and lessons</a></li>
+  <li><a href="#size">7. A size limit from rink geometry</a></li>
+  <li><a href="#evaluation">8. Evaluation: measuring the right thing</a></li>
+  <li><a href="#limits">9. Limitations and lessons</a></li>
 </ul>
 
 <!-- ===================================================================== -->
 <h4 id="problem">1. Why a puck is hard to find</h4>
 <p>The camera looks straight down at the net. The puck is a black disc about
-<b>17 pixels across</b> in a 1920&times;1080 frame. On empty ice it is easy
-to see. The trouble is everything else that is also small, dark and round:</p>
-
+<b>17 pixels across</b> in a 1920&times;1080 frame. On empty ice it is easy to
+see. The trouble is everything else that is also small, dark and round:</p>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/confusers.jpg" alt="Real pucks versus look-alikes">
-  <figcaption>Green: real pucks. Red: things a naive detector reports as the puck. Every red tile was an actual failure during development.</figcaption>
+  <img src="/assets/blogs/hockey-puck-detection/confusers.jpg" alt="Eight crops: two real pucks circled in green (one sharp, one motion-blurred) and six look-alikes circled in red: skate, helmet opening, sleeve stripe, stick blade, static net fixture, goalie mask">
+  <figcaption>Green: real pucks. Red: things a naive detector reported as the puck. Every red tile was an actual failure during development.</figcaption>
 </figure>
-
-<p>On top of that, a shot moves the puck <b>100–200 pixels per frame</b> and
-smears it into a faint, broken ring. The video is also a compilation of 8 clips
-with hard cuts, and the camera occasionally pans.</p>
+<p>All the difficulties in one place, with the part of the pipeline that solves
+each:</p>
+<table>
+  <tr><th>#</th><th>Difficulty</th><th>Fix</th><th>Section</th></tr>
+  <tr><td>1</td><td>Dim video; exposure changes between clips (ice brightness 122&ndash;147 of 255)</td><td>thresholds relative to the ice</td><td><a href="#detector">3.1</a></td></tr>
+  <tr><td>2</td><td>Motion blur: a shot moves 100&ndash;200 px per frame and smears the puck into a faint, broken ring</td><td>hysteresis mask; re-detection near the prediction</td><td><a href="#detector">3.2</a>, <a href="#tracking">6.5</a></td></tr>
+  <tr><td>3</td><td>Look-alikes on players: a white jersey is as bright as ice, so skates and helmet openings look like pucks</td><td>player masks</td><td><a href="#players">4</a></td></tr>
+  <tr><td>4</td><td>Look-alike shapes: stick blades, jersey digits, goalie masks</td><td>shape and context filters; size limit</td><td><a href="#detector">3.3</a>, <a href="#size">7</a></td></tr>
+  <tr><td>5</td><td>Static look-alikes: a puck-shaped fixture on the net</td><td>"must move" rule</td><td><a href="#motion">5</a></td></tr>
+  <tr><td>6</td><td>Camera pans, and hard cuts between the 8 clips</td><td>camera-motion compensation; scene-cut check</td><td><a href="#motion">5.1</a>, <a href="#pipeline">2</a></td></tr>
+  <tr><td>7</td><td>Fast or hidden pucks break the track</td><td>speed-aware search, velocity update, coasting, interpolation</td><td><a href="#tracking">6</a></td></tr>
+  <tr><td>8</td><td>Measuring progress: easy metrics mislead</td><td>precision, recall and F1 on labelled frames</td><td><a href="#evaluation">8</a></td></tr>
+</table>
 
 <!-- ===================================================================== -->
 <h4 id="pipeline">2. Pipeline at a glance</h4>
@@ -90,236 +94,424 @@ with hard cuts, and the camera occasionally pans.</p>
   <span class="step">tracker</span><span class="arrow">&rarr;</span>
   <span class="step">backfill &amp; interpolation</span>
 </div>
-<p>Everything is classical computer vision (OpenCV + NumPy), except the purple
-step: a pretrained COCO person-segmentation model (YOLO11-seg) used only to
-say "this pixel belongs to a player".</p>
+<p>Every frame goes through these steps in order. The scene-cut check compares
+each frame with the previous one and resets the tracker at a hard cut between
+clips. Everything is classical computer vision (OpenCV + NumPy), except the
+purple step: a pretrained COCO person-segmentation model (YOLO11-seg) used only
+to say "this pixel belongs to a player".</p>
 
 <!-- ===================================================================== -->
 <h4 id="detector">3. Candidate detection</h4>
+<p>The detector proposes <i>candidates</i>: dark, puck-sized blobs. Later steps
+decide which candidate, if any, is the puck.</p>
 
 <h6>3.1 Thresholds relative to the ice</h6>
-<p class="why"><b>Motivation:</b> the video is dim, and exposure changes between
-clips (ice brightness ranges from 122 to 147 on a 0–255 scale). My first fixed
-threshold rejected every real puck.</p>
-<p>The ice covers most of the frame, so the median brightness is a robust
-reference:
-\[ \iota_t=\operatorname{median}_{\mathbf p}\,V_t(\mathbf p), \]
-and every photometric threshold is a multiple of \(\iota_t\).</p>
-<p>Colour is tested with chroma \(C=\max_c I^c-\min_c I^c<60\) rather than HSV
-saturation. Saturation \(S=(\max-\min)/\max\) becomes unstable as
-\(\max\to 0\): near-black puck pixels came out with \(S=255\) from noise, which
-punched holes in the puck.</p>
+<p class="why"><b>Problem:</b> the video is dim and exposure changes between
+clips. My first fixed brightness threshold rejected every real puck.</p>
+<p class="fix"><b>Fix:</b> ice covers most of the frame, so its median
+brightness is a robust reference, and every brightness threshold is a multiple
+of it:</p>
+\[ \iota_t=\operatorname{median}_{\mathbf p}\,V_t(\mathbf p) . \]
+<p>A puck is also grey, not coloured. Colour is measured by chroma, the spread
+between the strongest and weakest colour channel, and a pixel counts as grey
+if</p>
+\[ C(\mathbf p)=\max_{c}I^c(\mathbf p)-\min_{c}I^c(\mathbf p)<60 . \]
+<ul class="notation">
+  <li>\(t\in\{0,1,\dots,767\}\): frame index (768 frames). It is dropped when only one frame is involved.</li>
+  <li>\(\mathbf p=(x,y)\): a pixel, with \(x\in\{0,\dots,1919\}\), \(y\in\{0,\dots,1079\}\).</li>
+  <li>\(V_t(\mathbf p)\in[0,255]\): brightness, the V (value) channel of HSV, lightly blurred. 0 is black, 255 is white.</li>
+  <li>\(\iota_t\in[0,255]\): ice brightness of frame \(t\) (122&ndash;147 in this video).</li>
+  <li>\(I^c(\mathbf p)\in[0,255]\): colour channel \(c\in\{R,G,B\}\).</li>
+  <li>\(C(\mathbf p)\in[0,255]\): chroma. 0 is a perfect grey (black, grey or white); large values are saturated colours.</li>
+</ul>
+<p>Why not HSV saturation? Saturation is \(S=255\cdot C/\max_c I^c\): it divides
+by the brightest channel, so for near-black puck pixels it is noise divided by
+almost zero. Those pixels came out with \(S=255\), which punched holes in the
+puck.</p>
 
 <h6>3.2 Hysteresis masks for blurred pucks</h6>
-<p class="why"><b>Motivation:</b> a fast puck shows only a thin, broken dark rim.
+<p class="why"><b>Problem:</b> a fast puck shows only a thin, broken dark rim.
 In frame 139, just 65 pixels pass the strict threshold. Simply lowering the
 threshold makes pucks merge with the stick blades they touch.</p>
-<p class="fix"><b>Fix:</b> the same trick Canny uses for edges. Very dark pixels
-are <i>seeds</i>, and a blob grows into connected, moderately dark pixels:</p>
+<p class="fix"><b>Fix:</b> the trick Canny uses for edges. Very dark pixels are
+<i>seeds</i>; a blob may grow into connected, moderately dark pixels, but only
+if it contains a seed:</p>
 \[
-\mathcal S=\{V<0.45\,\iota\},\quad
-\mathcal W=\{V<0.70\,\iota\},\quad
-\mathcal M^{\text{hyst}}=\bigcup\big\{\mathcal K\in\mathrm{CC}_8(\mathcal W\cup\mathcal S):\mathcal K\cap\mathcal S\neq\varnothing\big\}.
+\mathcal M^{\text{strict}}=\{\mathbf p:\ V(\mathbf p)<0.45\,\iota,\ C(\mathbf p)<60\},\qquad
+\mathcal M^{\text{weak}}=\{\mathbf p:\ V(\mathbf p)<0.70\,\iota,\ C(\mathbf p)<60\},
 \]
-<p>Both masks are then closed with a small disc, small holes are filled (the
-puck's bright logo makes it look like a ring), and both masks propose
-candidates.</p>
+\[
+\mathcal M^{\text{hyst}}=\bigcup\big\{\mathcal K\in\mathrm{CC}_8(\mathcal M^{\text{weak}}):\ \mathcal K\cap\mathcal M^{\text{strict}}\neq\varnothing\big\}.
+\]
+<ul class="notation">
+  <li>\(\mathcal M^{\text{strict}}\): the strict mask (seeds), grey pixels darker than 45% of the ice.</li>
+  <li>\(\mathcal M^{\text{weak}}\): grey pixels darker than 70% of the ice. It contains \(\mathcal M^{\text{strict}}\).</li>
+  <li>\(\mathrm{CC}_8(\mathcal M)\): the connected blobs of mask \(\mathcal M\), where each pixel touches its 8 neighbours.</li>
+  <li>\(\mathcal K\): one blob (a set of connected pixels).</li>
+  <li>\(\mathcal M^{\text{hyst}}\): the hysteresis mask, all weak blobs that contain at least one seed.</li>
+</ul>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/masks.jpg" alt="Strict vs hysteresis mask">
-  <figcaption>A fast puck. The strict mask keeps only fragments of the rim. The hysteresis mask recovers the whole disc.</figcaption>
+  <svg role="img" style="width:100%; max-width:600px; height:auto" aria-label="Three 6 by 6 pixel grids. 1: very dark seed pixels and moderately dark weak pixels on ice. 2: the weak pixels grouped into two 8-connected blobs, blue containing the seeds and orange containing none. 3: only the blue blob with seeds is kept as the hysteresis mask; the orange blob is dropped." width="600" height="170" viewBox="0 0 600 170" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="26" y="7" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="52" y="7" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="78" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="104" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="130" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="0" y="33" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="26" y="33" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="52" y="33" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="78" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="104" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="130" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="0" y="59" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="26" y="59" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="52" y="59" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="78" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="104" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="130" y="59" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="0" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="26" y="85" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="52" y="85" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="78" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="104" y="85" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="130" y="85" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="0" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="26" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="52" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="78" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="104" y="111" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="130" y="111" width="24" height="24" rx="3" fill="#8E9AA8"/><rect x="0" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="26" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="52" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="78" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="104" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="130" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><path d="M164 85 H198" stroke="#5B6675" stroke-width="4" fill="none"/><path d="M194 75 L208 85 L194 95 Z" fill="#5B6675"/><rect x="222" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="248" y="7" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="274" y="7" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="300" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="326" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="352" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="222" y="33" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="248" y="33" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="274" y="33" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="300" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="326" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="352" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="222" y="59" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="248" y="59" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="274" y="59" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="300" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="326" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="352" y="59" width="24" height="24" rx="3" fill="#E08A2E"/><rect x="222" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="248" y="85" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="274" y="85" width="24" height="24" rx="3" fill="#2F6DB5"/><rect x="300" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="326" y="85" width="24" height="24" rx="3" fill="#E08A2E"/><rect x="352" y="85" width="24" height="24" rx="3" fill="#E08A2E"/><rect x="222" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="248" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="274" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="300" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="326" y="111" width="24" height="24" rx="3" fill="#E08A2E"/><rect x="352" y="111" width="24" height="24" rx="3" fill="#E08A2E"/><rect x="222" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="248" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="274" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="300" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="326" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="352" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><circle cx="260" cy="45" r="5" fill="#F5F7FA"/><circle cx="286" cy="71" r="5" fill="#F5F7FA"/><path d="M386 85 H420" stroke="#5B6675" stroke-width="4" fill="none"/><path d="M416 75 L430 85 L416 95 Z" fill="#5B6675"/><rect x="444" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="470" y="7" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="496" y="7" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="522" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="548" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="574" y="7" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="444" y="33" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="470" y="33" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="496" y="33" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="522" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="548" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="574" y="33" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="444" y="59" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="470" y="59" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="496" y="59" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="522" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="548" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="574" y="59" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="444" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="470" y="85" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="496" y="85" width="24" height="24" rx="3" fill="#0E1A2B"/><rect x="522" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="548" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="574" y="85" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="444" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="470" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="496" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="522" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="548" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="574" y="111" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="444" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="470" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="496" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="522" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="548" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/><rect x="574" y="137" width="24" height="24" rx="3" fill="#D5DEE7"/></svg>
+  <figcaption>How the hysteresis mask is built. (1) Seed pixels (black) and weak pixels (grey) on ice. (2) Weak pixels form 8-connected blobs: blue contains seeds, orange (a faint mark) does not. (3) Only the blue blob is kept.</figcaption>
 </figure>
+<figure>
+  <img src="/assets/blogs/hockey-puck-detection/masks.jpg" alt="Frame 139 zoomed: blurred puck; the strict mask keeps 65 px of broken rim; the hysteresis mask recovers the whole 189 px disc">
+  <figcaption>A real fast puck. The strict mask keeps only fragments of the rim; the hysteresis mask recovers the whole disc.</figcaption>
+</figure>
+<p>Both masks are cleaned up (a small closing, and small holes filled, because
+the puck's bright logo makes it look like a ring), and both propose
+candidates.</p>
 
 <h6>3.3 Shape and context filters</h6>
+<p>Each candidate blob must pass these tests:</p>
 <table>
   <tr><th>Test</th><th>Definition</th><th>Keeps</th><th>Why</th></tr>
-  <tr><td>circularity</td><td>\(\kappa=4\pi A/P^2\)</td><td>\(\ge0.6\)</td><td>blade fragments \(\approx0.55\)</td></tr>
-  <tr><td>elongation</td><td>rotated-rectangle sides \(a/b\)</td><td>\(\le2.3\)</td><td>a diagonal stick blade has a <i>square</i> axis-aligned box. Blades measured 2.5–3.2, pucks 1.0–1.9</td></tr>
-  <tr><td>contrast ring</td><td>median of the ring \(\ge0.75\,\iota\)</td><td>bright surroundings</td><td>the puck sits alone on ice</td></tr>
-  <tr><td>clutter annulus</td><td>\(\xi=\langle \text{dark}\lor\text{coloured}\lor\text{very bright}\rangle_{12\le r<32}\)</td><td>\(\le0.35\)</td><td>jersey digits and goalie masks: 0.47–0.78. Real pucks: \(\le0.15\)</td></tr>
-  <tr><td>frame edge</td><td>blob touches the border</td><td>reject</td><td>the player it belongs to may be off-screen</td></tr>
+  <tr><td>circularity</td><td>\(\kappa=4\pi A/P^2\)</td><td>\(\ge0.6\)</td><td>blade fragments measure \(\approx0.55\)</td></tr>
+  <tr><td>elongation</td><td>\(a/b\)</td><td>\(\le2.3\)</td><td>a diagonal blade has a square axis-aligned box but a long rotated one: blades 2.5&ndash;3.2, pucks 1.0&ndash;1.9</td></tr>
+  <tr><td>contrast ring</td><td>\(\operatorname{median}_{\mathcal R}V\) and \(\rho\)</td><td>\(\ge0.75\,\iota\) and \(\rho\le0.2\)</td><td>a puck sits alone on bright ice</td></tr>
+  <tr><td>clutter annulus</td><td>\(\xi\)</td><td>\(\le0.35\)</td><td>jersey digits, goalie masks: 0.47&ndash;0.78; real pucks: \(\le0.15\)</td></tr>
+  <tr><td>frame edge</td><td>blob touches the border</td><td>reject</td><td>its player may be off-screen, so it can't be masked</td></tr>
 </table>
-<p>The candidate score combines these:
+<p>Candidates that pass get a score, used later to rank them:</p>
 \[
 \sigma=\min\!\Big(1,\tfrac{\Delta}{\iota}\Big)\cdot\min(1,\kappa)\cdot(1-\rho)\cdot(1-\xi)\cdot\min\!\Big(1,\tfrac{A}{100}\Big),
+\qquad
+\Delta=\operatorname{median}_{\mathcal R}V-\operatorname{mean}_{\mathcal K}V .
 \]
-where \(\Delta\) is the contrast with the surrounding ring and \(\rho\) the
-fraction of dark pixels in that ring.</p>
+<ul class="notation">
+  <li>\(A\) (px²): blob area. Only blobs with \(65\le A\le540\) are considered (the upper limit is derived in <a href="#size">Section 7</a>).</li>
+  <li>\(P>0\) (px): length of the blob's outline.</li>
+  <li>\(\kappa\in(0,1]\): circularity, 1 for a perfect disc. Small pixel blobs can measure slightly above 1, hence \(\min(1,\kappa)\).</li>
+  <li>\(a\ge b>0\) (px): sides of the smallest rotated rectangle around the blob, so \(a/b\in[1,\infty)\).</li>
+  <li>\(\mathcal R\): the ring of pixels 3&ndash;7 px outside the blob (the 2 px right next to it are skipped: blur and shadow darken them).</li>
+  <li>\(\rho\in[0,1]\): share of ring pixels that are dark (\(V<0.6\,\iota\)).</li>
+  <li>\(\xi\in[0,1]\): share of <i>clutter</i> pixels in the annulus 12&ndash;32 px from the blob centre. Clutter is anything not ice-like: dark (\(V<0.6\,\iota\)), coloured (saturation \(S>40\), except the blue crease) or very bright (\(V>1.35\,\iota\)).</li>
+  <li>\(\Delta\) (grey levels): contrast, how much darker the blob \(\mathcal K\) is than its ring. Positive for every kept candidate.</li>
+  <li>\(\sigma\in[0,1]\): candidate score, higher is more puck-like.</li>
+</ul>
+<p>Each "\(\cdot\)" is ordinary multiplication. Every factor scores one cue from
+0 (bad) to 1 (good), and multiplying makes the score a <i>soft AND</i>: it is
+high only if every cue is good. For example, a clean blob scoring
+\(0.9\cdot0.95\cdot0.9\cdot0.9\cdot1.0\approx0.69\) drops to
+\(0.9\cdot0.95\cdot0.9\cdot\mathbf{0.2}\cdot1.0\approx0.15\) when it sits in
+clutter (\(\xi=0.8\)). Averaging the same numbers would give 0.93 and 0.79,
+hiding the problem. The last factor penalises blobs under 100 px², which are
+usually faint ice marks.</p>
+<div class="insight">
+  <p class="insight-title">Takeaway</p>
+  <p>Make every threshold relative (to the ice brightness), grow weak evidence
+  only from strong evidence (hysteresis), and combine cues so that one bad cue
+  vetoes a candidate (product score).</p>
+</div>
 
 <!-- ===================================================================== -->
 <h4 id="players">4. Player masks</h4>
-<p class="why"><b>Motivation:</b> the camera exposes for the ice, so a white
-jersey is about as bright as the ice. A black skate, a helmet opening or a
-dark sleeve stripe on a white player looks exactly like a puck on ice.</p>
-<p>I tried seven single-frame cues: brightness, texture variance, edge
-density, angular enclosure, morphological "attachment to a player", colour and
-rotated shape. Every one of them overlapped with real pucks that sit next to
-players. The missing information was not about the blob; it was about <i>where
-the players are</i>.</p>
-<p class="fix"><b>Fix:</b> segment people with a pretrained model and reject
-candidates on or near them. With player mask \(\mathcal P\), the distance
-transform is
-\[ D(\mathbf p)=\min_{\mathbf q\in\mathcal P}\lVert\mathbf p-\mathbf q\rVert_2, \]
-and a candidate blob \(\mathcal K\) is rejected if \(\min_{\mathbf p\in\mathcal K}D(\mathbf p)<25\) px.</p>
+<p class="why"><b>Problem:</b> the camera exposes for the ice, so a white jersey
+is about as bright as the ice. A black skate, a helmet opening or a dark sleeve
+stripe on a white player then looks exactly like a puck on ice.</p>
+<p>I tried seven single-frame cues (brightness, texture, edge density,
+enclosure, morphological attachment, colour, rotated shape). Every one
+overlapped with real pucks sitting next to players.</p>
+<p class="fix"><b>Fix:</b> segment the people with a pretrained model and reject
+candidates on or near them:</p>
+\[
+D(\mathbf p)=\min_{\mathbf q\in\mathcal P}\lVert\mathbf p-\mathbf q\rVert_2,
+\qquad \text{reject blob } \mathcal K \text{ if } \min_{\mathbf p\in\mathcal K}D(\mathbf p)<25\ \text{px}.
+\]
+<ul class="notation">
+  <li>\(\mathcal P\): pixels the model labels "person" (players, goalies, referees).</li>
+  <li>\(\lVert\mathbf p-\mathbf q\rVert_2\): straight-line distance between two pixels, in px.</li>
+  <li>\(D(\mathbf p)\in[0,2203]\) (px): distance to the nearest player pixel; 0 on a player, 2203 = frame diagonal.</li>
+  <li>\(\min_{\mathbf p\in\mathcal K}D(\mathbf p)\): distance from the blob's closest pixel to a player.</li>
+</ul>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/player_mask.jpg" alt="Player segmentation overlay">
-  <figcaption>Purple: segmented players. A helmet opening lies on the mask (rejected). The puck is far from every player (kept). Sticks are not part of the "person" mask, so a puck on a stick blade survives.</figcaption>
+  <img src="/assets/blogs/hockey-puck-detection/player_mask.jpg" alt="Purple player segmentation. Left: a helmet opening on the mask, D = 0 px, rejected. Right: the puck in the net, D = 290 px from any player, kept">
+  <figcaption>Purple: segmented players. A helmet opening lies on the mask (rejected). The puck is far from every player (kept). Sticks are not "person", so a puck on a stick blade survives.</figcaption>
 </figure>
+<div class="insight">
+  <p class="insight-title">Takeaway</p>
+  <p>The missing information was not about the blob but about <i>where the
+  players are</i>. When one source of evidence keeps failing, add a different
+  source rather than tuning the old one.</p>
+</div>
 
 <!-- ===================================================================== -->
-<h4 id="motion">5. "Only moving things can be the puck"</h4>
-<p class="why"><b>Motivation:</b> a puck-shaped fixture at the top of the net
-never moves, and it was reported as the puck for about 140 frames.</p>
+<h4 id="motion">5. Only moving things can be the puck</h4>
+<p class="why"><b>Problem:</b> a puck-shaped fixture at the top of the net never
+moves, and it was reported as the puck for about 140 frames.</p>
 
 <h6>5.1 Camera motion</h6>
-<p>"Not moving" must mean <i>not moving relative to the rink</i>, because the
-camera sometimes pans. Phase correlation failed here: the ice is almost
-textureless and the moving players dominated it. Instead, I track corner
-features of the static scene (rink lines, crease, net) with pyramidal
-Lucas–Kanade, ignoring corners on the player masks, and take the median shift:</p>
-\[ \boldsymbol\delta_t=\operatorname{median}_k\,\mathbf u_k,\qquad \mathbf x^{\text{rink}}=\mathbf x-\textstyle\sum_{\tau\le t}\boldsymbol\delta_\tau . \]
+<p>"Not moving" must mean <i>not moving on the rink</i>, because the camera
+sometimes pans. I track corner features of the static scene (rink lines,
+crease, net) with pyramidal Lucas&ndash;Kanade, ignoring corners on players, and
+take the median shift. (Phase correlation failed: the ice is almost
+textureless and the players dominated it.)</p>
+\[ \boldsymbol\delta_t=\operatorname{median}_j\,\mathbf u_{t,j},\qquad
+\mathbf o_t=\sum_{s\le t}\boldsymbol\delta_s,\qquad
+\mathbf x^{\text{rink}}=\mathbf x-\mathbf o_t . \]
+<ul class="notation">
+  <li>\(\mathbf u_{t,j}\in\mathbb R^2\) (px): how far static corner \(j\) moved from frame \(t-1\) to \(t\) (12&ndash;400 corners per frame).</li>
+  <li>\(\boldsymbol\delta_t\in\mathbb R^2\) (px): camera shift between frames \(t-1\) and \(t\); the median ignores wrongly tracked corners. \(\mathbf 0\) if fewer than 12 corners are tracked.</li>
+  <li>\(\mathbf o_t\in\mathbb R^2\) (px): cumulative camera offset since the start of the clip (reset at each cut).</li>
+  <li>\(\mathbf x\) (px): a position in the image; \(\mathbf x^{\text{rink}}\): the same point in rink coordinates, which stay fixed for anything not moving on the rink.</li>
+</ul>
 
 <h6>5.2 Motion evidence for each detection</h6>
 <p>For each candidate, compare its neighbourhood with the same rink location 4
 frames earlier:</p>
 \[
-m(\mathbf c)=\Big\langle\big|G_t(\mathbf c+\mathbf u)-G_{t-4}\big(\mathbf c-(\boldsymbol\Delta_t-\boldsymbol\Delta_{t-4})+\mathbf u\big)\big|\Big\rangle_{\lVert\mathbf u\rVert\le12}.
+m(\mathbf c)=\Big\langle\big|G_t(\mathbf c+\mathbf u)-G_{t-4}\big(\mathbf c-(\mathbf o_t-\mathbf o_{t-4})+\mathbf u\big)\big|\Big\rangle_{\lVert\mathbf u\rVert\le12}.
 \]
-<p>A track can only be the puck if its detections span at least 25 px on the
-rink within the last 20 frames, <b>and</b> at least one of its last 2 detections
-has \(m\ge8\). The second condition catches a track that jumps from a moving
-puck onto a static mark and would otherwise keep its "moving" history.</p>
+<ul class="notation">
+  <li>\(\mathbf c\) (px): the candidate's centre in frame \(t\).</li>
+  <li>\(G_t(\mathbf p)\in[0,255]\): greyscale frame \(t\), blurred to suppress noise.</li>
+  <li>\(\mathbf u\) (px): a pixel offset within a 12 px disc around the centre.</li>
+  <li>\(\mathbf o_t-\mathbf o_{t-4}\) (px): camera motion over the last 4 frames; subtracting it looks at the same rink location.</li>
+  <li>\(\langle\cdot\rangle_{\lVert\mathbf u\rVert\le12}\): the mean over the disc.</li>
+  <li>\(m(\mathbf c)\in[0,255]\): motion evidence. A blob fixed on the rink gives about 0&ndash;2; a moving puck about 25&ndash;90.</li>
+</ul>
+<p><b>The rule.</b> A track can be the puck only if its detections span at least
+25 px on the rink within the last 20 frames, <b>and</b> at least one of its last
+2 detections has \(m\ge8\). The second condition catches a track that jumps
+from a moving puck onto a static mark and would otherwise keep its "moving"
+history.</p>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/motion.jpg" alt="Static fixture vs moving puck" style="max-width:420px">
+  <img src="/assets/blogs/hockey-puck-detection/motion.jpg" alt="Net close-up: a static fixture circled in red with m = 1, and the real puck flying into the net circled in green with m = 25" style="max-width:420px">
   <figcaption>The fixture (red) never changes, so \(m\approx0\). The real puck (green) flying into the net behind the mesh gives \(m\approx25\).</figcaption>
 </figure>
+<div class="insight">
+  <p class="insight-title">Takeaway</p>
+  <p>Appearance can't separate a puck from a puck-shaped fixture; motion can. But
+  motion must be measured on the rink, so remove the camera's own motion
+  first.</p>
+</div>
 
 <!-- ===================================================================== -->
 <h4 id="tracking">6. Tracking fast pucks</h4>
-<p>Most of my remaining "puck not detected" reports turned out to be
-<b>tracker</b> failures. The detector saw the puck; the tracker never assembled
-the sightings into a confirmed track. These were the fixes:</p>
+<p>Most of my remaining "puck not detected" reports were <b>tracker</b> failures:
+the detector saw the puck, but the tracker never assembled the sightings into a
+confirmed track. This section explains how the tracker works, one formula at a
+time.</p>
 
-<h6>6.1 Two-point start-up, third point confirms</h6>
-<p>A brand-new track has no velocity, but a shot can move the puck 207 px in one
-frame, more than the original 145 px search radius. The search radius is now</p>
+<h6>6.1 Why not just connect the dots?</h6>
+<p>A line through the puck's positions needs to know which blob is the puck in
+every frame, and the tracker doesn't:</p>
+<ul>
+  <li><b>Each frame has several candidates.</b> After the filters, a frame can
+  still contain a skate toe, a crease mark and the puck. Choosing which one
+  continues the track is the real problem (<i>data association</i>).</li>
+  <li><b>It runs forward in time.</b> In frame \(t\) only past sightings are
+  known; while the puck is hidden, the tracker can only guess ahead.</li>
+  <li><b>Any two blobs can be joined by a line.</b> A real puck keeps its
+  direction and spacing from frame to frame; a random pair of blobs doesn't.</li>
+</ul>
+<p>So the tracker predicts where the puck should be and only accepts a
+candidate close to that prediction. A line <i>is</i> drawn, but only afterwards,
+to fill frames where the puck was hidden (6.6).</p>
+<p>The animation runs the formulas of this section on one simulated shot, with
+look-alike candidates in every frame. The positions are illustrative, and
+every number shown is computed from them.</p>
+<figure>
+  <video controls muted loop playsinline preload="metadata"
+         poster="/assets/blogs/hockey-puck-detection/tracking_formulas.jpg"
+         width="1280" height="720" style="width:100%; height:auto">
+    <source src="/assets/blogs/hockey-puck-detection/tracking_formulas.webm" type="video/webm">
+    <source src="/assets/blogs/hockey-puck-detection/tracking_formulas.mp4" type="video/mp4">
+  </video>
+  <figcaption>The tracking formulas step by step (29 s). Dashed circle: the search gate. Red crosses: look-alikes the tracker rejects, either because they are outside the gate or because the puck is closer to the prediction. While the puck is hidden behind a player, the track coasts and the gate widens; the hidden frame is filled by interpolation at the end.</figcaption>
+</figure>
+
+<h6>6.2 Predict, then search a circle</h6>
+<p>Each track keeps a position and a velocity. In every frame it predicts the
+puck's next position and searches a circle (the <i>gate</i>) around it:</p>
+<ul>
+  <li><b>Centre:</b> the predicted position \(\hat{\mathbf p}=\mathbf x+\mathbf v\),
+  i.e. the last position plus one frame of motion.</li>
+  <li><b>Radius:</b> \(g\), given by the formula in 6.3.</li>
+</ul>
+<p>For every candidate, let \(d=\lVert\mathbf c-\hat{\mathbf p}\rVert\) be its
+distance from the centre. A candidate with \(d>g\) is <b>ignored</b>. Among the
+candidates inside, the one with the lowest cost \(d/g-0.5\,\sigma\) joins the
+track: in practice the one <b>closest to the prediction</b>, with a small bonus
+for a more puck-like score. This is how tracking eliminates look-alikes that
+passed every filter.</p>
+<ul class="notation">
+  <li>\(\mathbf x\) (px): the track's current position (the last sighting, or the coasted guess while hidden).</li>
+  <li>\(\mathbf v\in\mathbb R^2\) (px/frame): the track's velocity (6.4); \(\lVert\mathbf v\rVert\) is the speed, up to about 200 px/frame for a shot.</li>
+  <li>\(\hat{\mathbf p}\) (px): the predicted position, the centre of the gate.</li>
+  <li>\(\mathbf c\) (px): a candidate's centre; \(d\ge0\) (px): its distance from \(\hat{\mathbf p}\).</li>
+  <li>\(\sigma\in[0,1]\): the candidate's score (3.3).</li>
+</ul>
+
+<h6>6.3 How big is the gate?</h6>
+<p>The gate must be large enough to catch the puck wherever it actually lands,
+but small enough to keep look-alikes out. How far the puck can stray from the
+prediction depends on how fast it moves, how long it has been hidden, and
+whether its velocity is known yet. Each term of the formula covers one of these:</p>
 \[
-g=45+1.5\lVert\mathbf v\rVert+(10+0.8\lVert\mathbf v\rVert)\,\mu+220\cdot\mathbb 1[h<2],
+g=\underbrace{45}_{\text{base}}+\underbrace{1.5\lVert\mathbf v\rVert}_{\text{speed}}+\underbrace{(10+0.8\lVert\mathbf v\rVert)\,\mu}_{\text{missed frames}}+\underbrace{220\cdot\mathbb 1[h<2]}_{\text{new track}}
 \]
-<p>where \(h\) is the number of sightings and \(\mu\) the number of
-consecutive missed frames. After one sighting the search is wide. From the
-second sighting on, the window is centred on the constant-velocity prediction,
-so the third sighting must continue the same direction and spacing. A random
-pair of blobs rarely does.</p>
+<table>
+  <tr><th>Term</th><th>What it does</th><th>Why</th></tr>
+  <tr><td>base, 45 px</td><td>a minimum radius, even for a slow puck</td><td>detection centres jitter by a few pixels, and a slow puck can change direction</td></tr>
+  <tr><td>speed, \(1.5\lVert\mathbf v\rVert\)</td><td><b>a faster puck gets a bigger gate</b></td><td>the faster the puck, the larger the error of a one-frame prediction: a small change of speed or direction, or a blur-shifted centre, moves the landing point further. At 10 px/frame the gate is 60 px; at 100 px/frame, 195 px.</td></tr>
+  <tr><td>missed frames, \((10+0.8\lVert\mathbf v\rVert)\,\mu\)</td><td><b>every missed frame widens the gate</b>, more so for a fast puck</td><td>while the puck is hidden, the track coasts on a guess, and the guess gets worse every frame (the puck may speed up or be deflected). A puck at 100 px/frame hidden for 2 frames adds 180 px.</td></tr>
+  <tr><td>new track, \(220\cdot\mathbb 1[h<2]\)</td><td>a very wide gate after only one sighting</td><td>with one sighting the velocity is unknown (\(\mathbf v=\mathbf 0\)), so the prediction is just the last position, but a shot can move 207 px in one frame. The old fixed 145 px gate lost such shots.</td></tr>
+</table>
+<p>The same shot as in the animation, step by step:</p>
+<table>
+  <tr><th>Situation</th><th>\(h\)</th><th>\(\lVert\mathbf v\rVert\)</th><th>\(\mu\)</th><th>\(g\)</th></tr>
+  <tr><td>first sighting</td><td>1</td><td>0</td><td>0</td><td>\(45+220=265\) px</td></tr>
+  <tr><td>after the second sighting</td><td>2</td><td>106</td><td>0</td><td>\(45+159\approx204\) px</td></tr>
+  <tr><td>hidden for one frame</td><td>3</td><td>97</td><td>1</td><td>\(45+145+87\approx277\) px</td></tr>
+</table>
+<ul class="notation">
+  <li>\(g\ge45\) (px): the gate radius.</li>
+  <li>\(h\in\{1,2,3,\dots\}\): the number of sightings in the track so far. A track is <i>confirmed</i> after 3.</li>
+  <li>\(\mu\in\{0,1,\dots,6\}\): consecutive frames without a match. After 6 the track is dropped.</li>
+  <li>\(\mathbb 1[h<2]\in\{0,1\}\): indicator, 1 for a track with a single sighting, otherwise 0.</li>
+</ul>
+<p>The wide first gate is safe because a track still needs a third sighting to
+be confirmed. From the second sighting on, the gate is centred on a
+constant-velocity prediction, so the third sighting must continue the same
+direction and spacing. A random pair of blobs rarely does.</p>
 
-<h6>6.2 Don't average the first velocity with zero</h6>
-<p>On a track's second sighting the velocity was blended 60/40 with its initial
-value of zero, so a 100 px/frame pass was recorded as 60. After a one-frame
-gap the puck was out of range. Now:</p>
+<h6>6.4 Updating the velocity</h6>
+<p>When a candidate joins the track, the velocity is re-estimated:</p>
 \[
 \mathbf v\leftarrow\alpha\,\frac{\mathbf c-\boldsymbol\ell}{\mu+1}+(1-\alpha)\,\mathbf v,\qquad
 \alpha=\begin{cases}1 & h=1\\ 0.6 & h\ge2\end{cases}
 \]
-<p>Here \(\boldsymbol\ell\) is the last <i>actual</i> sighting, not the coasted
-prediction. While the puck is hidden, the predicted speed is reduced only
-gently (\(\times0.9\) per frame), so an accelerating shot isn't lost behind a
-player.</p>
-
-<h6>6.3 Search again where the puck should be</h6>
-<p>Some blurred rims break into separate fragments (circularity 0.35), and
-loosening the global thresholds would admit far too much. If the tracked puck
-is missing, the detector runs again on a small window around its prediction
-with relaxed size and shape limits, and keeps only candidates scoring at least
-0.15 (the real puck: 0.20; a crease mark: 0.09).</p>
-<figure>
-  <img src="/assets/blogs/hockey-puck-detection/fast_shot.jpg" alt="Fast shot frames 137-141">
-  <figcaption>A slap shot, frames 137–141: about 100 px per frame, smeared into a ring. Every frame is detected.</figcaption>
-</figure>
-
-<h6>6.4 Backfill, interpolation and single-frame detections</h6>
+<ul class="notation">
+  <li>\(\leftarrow\): update; the new \(\mathbf v\) is computed from the old one.</li>
+  <li>\(\mathbf c\) (px): centre of the candidate that just joined.</li>
+  <li>\(\boldsymbol\ell\) (px): the track's last <i>actual</i> sighting, not the coasted guess.</li>
+  <li>\(\mu+1\in\{1,\dots,7\}\): frames elapsed since that sighting, so \((\mathbf c-\boldsymbol\ell)/(\mu+1)\) is the measured velocity in px/frame.</li>
+  <li>\(\alpha\in\{0.6,1\}\): blending weight between the new measurement and the old estimate.</li>
+</ul>
 <ul>
-  <li><b>Backfill.</b> A track is confirmed after 3 sightings. Results are held
-  in a 4-frame buffer, so once a track is confirmed its earlier sightings are
-  reported too. Otherwise the first frames of every puck appearance were
-  missing.</li>
-  <li><b>Interpolation.</b> A frame where the puck is hidden between two
-  sightings gets
-  \(\hat{\mathbf x}_\tau=\mathbf c_k+\frac{\tau-t_k}{t_{k+1}-t_k}(\mathbf c_{k+1}-\mathbf c_k)\),
-  which is more accurate than a forward prediction.</li>
-  <li><b>Single frame.</b> A puck crossing a corner of the view can be visible
-  in one frame only. It is reported on its own when nothing else is reported and
-  the evidence is very strong: \(\sigma\ge0.6,\ m\ge30,\ \xi\le0.1\). In the
-  whole video exactly two candidates meet this, and both are real pucks.</li>
+  <li><b>Measured over the real gap.</b> Dividing by \(\mu+1\) spreads the
+  displacement over every frame since the last real sighting. After a 2-frame
+  gap, a puck that moved 200 px is moving 100 px/frame, not 200.</li>
+  <li><b>No averaging with zero.</b> On the second sighting there is no earlier
+  estimate, so \(\alpha=1\) takes the measurement as is. Originally it was
+  blended 60/40 with the initial \(\mathbf v=\mathbf 0\), so a 100 px/frame pass
+  was recorded as 60, and after a one-frame gap the puck was out of range.</li>
+  <li><b>Smoothing afterwards.</b> From the third sighting on, \(\alpha=0.6\)
+  smooths out noisy detection centres.</li>
+</ul>
+
+<h6>6.5 When the puck is missing</h6>
+<p>If no candidate falls inside the gate, the frame is a <i>miss</i>:</p>
+<ul>
+  <li><b>Coast.</b> The track moves to its prediction, \(\mathbf x\leftarrow\mathbf x+\mathbf v\),
+  and the speed decays gently, \(\mathbf v\leftarrow0.9\,\mathbf v\). The decay is
+  mild, so a shot hidden behind a player is still expected to keep moving.</li>
+  <li><b>Widen.</b> \(\mu\) increases by 1, so the gate grows (6.3).</li>
+  <li><b>Search again.</b> Blur can break a fast puck's rim into fragments that
+  fail the normal filters (circularity 0.35). Loosening the filters everywhere
+  would admit far too much, so the detector re-runs only in a small window
+  around the prediction, with relaxed size and shape limits, and keeps
+  candidates scoring \(\sigma\ge0.15\) (a real puck: 0.20; a crease mark:
+  0.09).</li>
+  <li><b>Give up.</b> After 6 consecutive misses the track is dropped.</li>
 </ul>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/tracking.jpg" alt="Tracking across a gap">
+  <img src="/assets/blogs/hockey-puck-detection/fast_shot.jpg" alt="Five crops of a slap shot, frames 137 to 141, each with the blurred puck circled in green">
+  <figcaption>A slap shot, frames 137&ndash;141: about 100 px per frame, smeared into a ring. Every frame is detected.</figcaption>
+</figure>
+
+<h6>6.6 Filling the gaps afterwards</h6>
+<ul>
+  <li><b>Backfill.</b> Results are held in a 4-frame buffer, so once a track is
+  confirmed (3 sightings), its earlier sightings are reported too. Otherwise the
+  first frames of every puck appearance were missing.</li>
+  <li><b>Interpolation.</b> A frame where the puck was hidden between two
+  sightings is filled on the straight line between them:
+  \(\hat{\mathbf x}_t=\mathbf c_i+\frac{t-t_i}{t_{i+1}-t_i}(\mathbf c_{i+1}-\mathbf c_i)\).
+  This is more accurate than the coasted guess, because both endpoints are
+  known.</li>
+  <li><b>Single-frame pucks.</b> A puck crossing a corner of the view can be
+  visible in one frame only, too short for a track. It is reported on its own
+  when nothing else is reported and the evidence is very strong:
+  \(\sigma\ge0.6\), \(m\ge30\) and \(\xi\le0.1\). In the whole video exactly two
+  candidates meet this, and both are real pucks.</li>
+</ul>
+<ul class="notation">
+  <li>\(\mathbf c_i,\ \mathbf c_{i+1}\) (px): puck centres at two consecutive sightings, in frames \(t_i<t<t_{i+1}\).</li>
+  <li>\(\frac{t-t_i}{t_{i+1}-t_i}\in(0,1)\): how far along the gap frame \(t\) is; \(\hat{\mathbf x}_t\) (px) is the filled-in position.</li>
+  <li>\(\sigma\), \(m\), \(\xi\): candidate score (3.3), motion evidence (5.2), clutter fraction (3.3).</li>
+</ul>
+<figure>
+  <img src="/assets/blogs/hockey-puck-detection/tracking.jpg" alt="A player shoots; the puck is circled in green with a yellow trail back to the stick">
   <figcaption>A shot tracked through frame 456, where the puck passes a player: the hidden frame is filled by interpolation.</figcaption>
 </figure>
+<div class="insight">
+  <p class="insight-title">Takeaway</p>
+  <ul>
+    <li>Tracking is mostly about <i>choosing</i>: predict, then accept only the
+    candidate that fits the motion. That removes look-alikes no filter
+    catches.</li>
+    <li>Uncertainty should set the search size: wider for faster pucks, for
+    every missed frame, and when the velocity is still unknown.</li>
+    <li>Most late "missed puck" bugs were in the start-up logic (gate too small,
+    velocity blended with zero), not in detection.</li>
+  </ul>
+</div>
 
 <!-- ===================================================================== -->
-<h4 id="size">7. A size prior from rink geometry</h4>
-<p class="why"><b>Motivation:</b> the goalie's moving stick blade (frames
-610–620) beat a faint puck in the net. It is dark, moving and roundish, but
-3–6 times larger than a puck.</p>
+<h4 id="size">7. A size limit from rink geometry</h4>
+<p class="why"><b>Problem:</b> the goalie's moving stick blade (frames
+610&ndash;620) beat a faint puck in the net. It is dark, moving and roundish,
+but much larger than a puck.</p>
 <p class="fix"><b>Fix:</b> derive the puck's size from the rink itself. The goal
-crease radius is 6 ft and spans about 420 px, so the scale is
-\(k\approx70\) px/ft. A 3-inch puck is therefore</p>
+crease radius is 6 ft and spans about 420 px, so the image scale is
+\(\lambda\approx420/6=70\) px/ft, and a 3-inch puck is</p>
 \[
-d_{\text{px}}=k\cdot 0.25\ \text{ft}\approx17.5\ \text{px},\qquad
+d_{\text{px}}=\lambda\cdot 0.25\ \text{ft}\approx17.5\ \text{px},\qquad
 A_{\text{puck}}=\tfrac{\pi}{4}d_{\text{px}}^2\approx240\ \text{px}^2 .
 \]
-<p>Allowing about 2.25&times; for motion blur and shadows gives
-\(A\le540\) px². Measured: blades 598–688 px², every real puck at most 475.</p>
+<ul class="notation">
+  <li>\(\lambda\) (px/ft): image scale, how many pixels one foot of ice spans for this camera.</li>
+  <li>\(d_{\text{px}}\) (px): expected puck diameter (3 in = 0.25 ft).</li>
+  <li>\(A_{\text{puck}}\) (px²): expected puck area, compared with the blob area \(A\) (3.3).</li>
+</ul>
+<p>Allowing about 2.25&times; for motion blur and shadows gives the limit
+\(A\le540\) px². Measured: stick blades 598&ndash;688 px², every real puck at most
+475 px².</p>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/size_prior.jpg" alt="Stick blade vs puck">
+  <img src="/assets/blogs/hockey-puck-detection/size_prior.jpg" alt="Frame 610: the faint puck in the net circled in green, and the goalie's moving stick blade in the crease circled in red, 600 square pixels">
+  <figcaption>Frame 610. Green: the real puck, faint behind the net mesh. Red: the goalie's moving stick blade, a 600 px² blob the tracker chose before the size limit. Above 540 px², it is now rejected.</figcaption>
 </figure>
+<div class="insight">
+  <p class="insight-title">Takeaway</p>
+  <p>Derive limits from physical facts (rink markings, puck size) instead of
+  tuning them; the limit is then easy to explain and to rescale for another
+  camera.</p>
+</div>
 
 <!-- ===================================================================== -->
-<h4 id="fixes">8. Every failure and its fix</h4>
-<table>
-  <tr><th>Symptom</th><th>Root cause</th><th>Fix</th></tr>
-  <tr><td>nothing detected</td><td>absolute thresholds on a dim video</td><td>ice-relative thresholds</td></tr>
-  <tr><td>puck in the net missed</td><td>HSV saturation noisy near black</td><td>chroma</td></tr>
-  <tr><td>jersey digits, goalie mask</td><td>dark blobs on fabric</td><td>clutter annulus (all colours)</td></tr>
-  <tr><td>stick blade on pads</td><td>diagonal blade has a square box</td><td>rotated-rectangle elongation</td></tr>
-  <tr><td>skates, helmets, sleeves</td><td>white jersey &asymp; ice brightness</td><td>person segmentation</td></tr>
-  <tr><td>static net fixture</td><td>no notion of motion</td><td>camera compensation + motion rule</td></tr>
-  <tr><td>track jumps onto a mark</td><td>motion judged per track only</td><td>per-detection motion evidence</td></tr>
-  <tr><td>blurred fast puck</td><td>broken thin rim</td><td>hysteresis mask + re-detection near the prediction</td></tr>
-  <tr><td>shots never confirmed</td><td>145 px gate, heavy damping</td><td>two-point start-up, speed-aware gate</td></tr>
-  <tr><td>pass lost after a 1-frame gap</td><td>velocity blended with zero</td><td>\(\alpha=1\) on the 2nd sighting</td></tr>
-  <tr><td>first frames missing</td><td>3-sighting confirmation</td><td>backfill</td></tr>
-  <tr><td>one-frame puck</td><td>no track possible</td><td>strong single-frame rule</td></tr>
-  <tr><td>stick blade chosen over the puck</td><td>loose area limit</td><td>geometric size prior</td></tr>
-  <tr><td>tracks across clip cuts</td><td>compilation video</td><td>frame-difference cut detector</td></tr>
-  <tr><td>metric fell while the tracker improved</td><td>it counted reports, not correct reports</td><td>precision / recall / F1 on labelled frames</td></tr>
-</table>
+<h4 id="evaluation">8. Evaluation: measuring the right thing</h4>
 
-<!-- ===================================================================== -->
-<h4 id="evaluation">9. Evaluation: measuring the right thing</h4>
-
-<h6>9.1 Motivation: why my first metric failed</h6>
-<p class="why">For most of the project I tracked progress with two things: the
-<b>share of frames with a detection</b>, and an <b>audit</b> where I looked
-through every run of detections the tracker reported. Both seemed reasonable,
-and both misled me:</p>
+<h6>8.1 Why my first metric failed</h6>
+<p class="why">For most of the project I tracked the <b>share of frames with a
+detection</b>, plus audits of what the tracker reported. Both misled me:</p>
 <ol>
-  <li><b>It counted reports, not <i>correct</i> reports.</b> A skate reported as
-  the puck raised the score just like the real puck did. So every filter that
-  removed false positives made the number <i>fall</i>. Adding player masks and
-  the motion rule took it from 35.5% to 13.0% while the tracker was clearly
-  getting better.</li>
-  <li><b>It couldn't see misses.</b> An audit of reported detections only shows
-  what the tracker <i>did</i> report. A puck it never reported is invisible to
-  both the share and the audit. The fast-shot failures (frames 277, 416, 458)
-  only surfaced because someone scrubbed through the video by hand.</li>
+  <li><b>They counted reports, not <i>correct</i> reports.</b> A skate reported
+  as the puck raised the score just like the real puck. So every filter that
+  removed false positives made the number <i>fall</i>: player masks and the
+  motion rule took it from 35.5% to 13.0% while the tracker clearly got
+  better.</li>
+  <li><b>They couldn't see misses.</b> A puck the tracker never reported is
+  invisible to both. The fast-shot failures (frames 277, 416, 458) only
+  surfaced when someone scrubbed through the video by hand.</li>
   <li><b>Quick visual judgements aren't ground truth.</b> In passing, I labelled
-  a skate toe (frames 504–522) and a stick blade (611–612) as "the puck". With
-  no fixed labels, the same frame could be judged differently on different days,
-  and two versions couldn't be compared fairly.</li>
+  a skate toe (frames 504&ndash;522) and a stick blade (611&ndash;612) as "the
+  puck". Without fixed labels, two versions can't be compared fairly.</li>
 </ol>
-<p>The chart below puts the old metric next to the one I replaced it with,
-computed on the same runs. The old metric ends <i>lower</i> than it started,
-even though the tracker improved substantially.</p>
+<p>The chart puts the old metric next to its replacement on the same runs. The
+old metric ends <i>lower</i> than it started, although the tracker improved
+substantially.</p>
 
 <div class="metric-chart" role="table" aria-label="Old metric versus F1 for each development stage">
   <div class="mc-row mc-head" role="row">
@@ -365,68 +557,54 @@ even though the tracker improved substantially.</p>
 </div>
 <p class="blog-meta" style="text-align:center">Grey: share of all 768 frames reported as "detected" (scale 0–40%). Blue: F1 against the ground truth below (scale 0–1). Hover a row for the numbers.</p>
 
-<h6>9.2 The proposed protocol</h6>
-<p class="fix"><b>Ground truth.</b> I labelled every 4th frame of the video
-(192 frames), chosen uniformly so the sample isn't biased toward failures I
-already knew about. Each frame gets one of three labels:</p>
-<ul>
-  <li><b>visible:</b> the centre of every puck that can be seen. Two frames
-  contain two pucks.</li>
-  <li><b>not visible:</b> no puck can be seen (hidden, off-screen or out of
-  play).</li>
-  <li><b>uncertain:</b> too ambiguous to label; 11 frames, excluded from
-  scoring.</li>
-</ul>
-<p>That leaves 181 scored frames, 81 of them with a visible puck.</p>
-<p><b>Two-stage labelling, so misses count too:</b></p>
-<ol>
-  <li>For each frame, every position <i>any</i> version reported, plus the
-  detector's top candidates with all filters off, is shown as a lettered crop,
-  and I pick the puck.</li>
-  <li>If no candidate is the puck, I inspect the full frame and zoomed crops
-  with a coordinate grid. This found 6 pucks that every version had missed,
-  e.g. on a raised stick blade (frames 448, 452) and in the crease (460).</li>
-</ol>
+<h6>8.2 The protocol</h6>
+<p class="fix"><b>Ground truth.</b> I labelled every 4th frame (192 frames),
+chosen uniformly so the sample isn't biased toward failures I already knew
+about. Each frame is <b>visible</b> (the centre of every visible puck; two
+frames contain two pucks), <b>not visible</b> (hidden, off-screen or out of
+play) or <b>uncertain</b> (too ambiguous; 11 frames, excluded). That leaves 181
+scored frames, 81 with a visible puck.</p>
+<p><b>Two-stage labelling, so misses count too.</b> First, every position that
+<i>any</i> version reported, plus the detector's top candidates with all
+filters off, is shown as a lettered crop, and I pick the puck. If none is the
+puck, I inspect the zoomed full frame. This found 6 pucks that every version
+had missed, e.g. on a raised stick blade (frames 448, 452) and in the crease
+(460).</p>
 <figure>
-  <img src="/assets/blogs/hockey-puck-detection/labelling.jpg" alt="Two-stage labelling: candidate crops, then zoomed full frame">
-  <figcaption>Left: candidate crops for frames 176–188. The puck is A (and C) in 176, C in 180, D in 184, and A and D in 188 (two pucks). Right: frame 460 has no matching candidate; the zoomed frame shows the puck in the crease.</figcaption>
+  <img src="/assets/blogs/hockey-puck-detection/labelling.jpg" alt="Labelling sheets: lettered candidate crops for frames 176 to 188, and a zoomed full frame 460 with a coordinate grid showing the puck in the crease">
+  <figcaption>Left: candidate crops for frames 176&ndash;188. The puck is A (and C) in 176, C in 180, D in 184, and A and D in 188 (two pucks). Right: frame 460 has no matching candidate; the zoomed frame shows the puck in the crease.</figcaption>
 </figure>
-
-<p><b>Scoring.</b> For each scored frame, compare the tracker's reported
-position \(\hat{\mathbf x}\) with the set of visible pucks \(\mathcal G\),
-using a tolerance of \(\tau=20\) px (about one puck diameter):</p>
+<p><b>Scoring.</b> In each scored frame, the tracker's reported position
+\(\hat{\mathbf x}\) is compared with the labelled pucks \(\mathcal G\):</p>
 <ul>
-  <li><b>TP:</b> \(\hat{\mathbf x}\) is within \(\tau\) of a puck in \(\mathcal G\).</li>
-  <li><b>FP:</b> a report with no puck within \(\tau\), whether or not \(\mathcal G\) is empty.</li>
-  <li><b>FN:</b> \(\mathcal G\) is non-empty and there is no correct report.
-  A report in the wrong place counts as both FP and FN.</li>
+  <li><b>TP:</b> \(\hat{\mathbf x}\) is within \(\tau=20\) px (about one puck diameter) of a puck in \(\mathcal G\).</li>
+  <li><b>FP:</b> a report with no puck within \(\tau\).</li>
+  <li><b>FN:</b> a visible puck with no correct report. A report in the wrong place is both an FP and an FN.</li>
 </ul>
 \[
 P=\frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FP}},\qquad
 R=\frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FN}},\qquad
 F_1=\frac{2PR}{P+R}=\frac{2\,\mathrm{TP}}{2\,\mathrm{TP}+\mathrm{FP}+\mathrm{FN}}.
 \]
-<p>The last form shows why this metric fixes the problem in 9.1. Each kind of
-real improvement raises it, and padding the output lowers it:</p>
-<ul>
-  <li>Removing a false report lowers FP: <b>F1 rises</b>.</li>
-  <li>Finding a missed puck turns an FN into a TP: <b>F1 rises</b>.</li>
-  <li>Moving a wrong report onto the puck removes one FP and one FN and adds a
-  TP: <b>F1 rises</b>.</li>
-  <li>Reporting <i>more</i> without being right only adds FPs, so F1 falls. The
-  old metric would have gone up.</li>
+<ul class="notation">
+  <li>\(\hat{\mathbf x}\) (px): the position reported as "detected" in a frame (a frame may have none).</li>
+  <li>\(\mathcal G\): labelled centres of the visible pucks, \(|\mathcal G|\in\{0,1,2\}\).</li>
+  <li>\(\tau=20\) px: distance tolerance for a correct report.</li>
+  <li>\(\mathrm{TP},\mathrm{FP},\mathrm{FN}\in\{0,1,\dots\}\): true positives, false positives and false negatives, summed over the 181 frames.</li>
+  <li>\(P,R\in[0,1]\): precision (share of reports that are correct) and recall (share of visible pucks found).</li>
+  <li>\(F_1\in[0,1]\): their harmonic mean; high only if both are high.</li>
 </ul>
-<p>Only frames reported as <i>detected</i> are scored. Predicted positions
-(coasting while the puck is hidden) are guesses, and they get a separate
-secondary score.</p>
+<p>The last form of \(F_1\) shows why it fixes the problem in 8.1. Removing a
+false report lowers FP, and finding a missed puck turns an FN into a TP: both
+raise \(F_1\). Reporting more without being right only adds FPs and lowers it,
+where the old metric would have gone up. Only frames reported as
+<i>detected</i> are scored; coasted guesses are scored separately.</p>
+<p><b>Ablation.</b> Each development stage has an on/off switch. I re-ran the
+whole video once per stage, adding stages in the order they were developed, so
+each row below adds exactly one stage on the same video, labels and
+scoring.</p>
 
-<p><b>Ablation.</b> Each development stage has an on/off switch in the code. I
-re-ran the whole video once per stage, adding stages cumulatively in the order
-they were developed, plus the original committed version. So every row below
-is the same video, the same labels and the same scoring, with exactly one stage
-added.</p>
-
-<h6>9.3 Results</h6>
+<h6>8.3 Results</h6>
 <table>
   <tr><th>Stage (cumulative)</th><th>Precision</th><th>Recall</th><th>F1</th><th>TP</th><th>FP</th><th>FN</th></tr>
   <tr><td>Original version</td><td>0.229</td><td>0.198</td><td>0.212</td><td>16</td><td>54</td><td>65</td></tr>
@@ -437,72 +615,56 @@ added.</p>
   <tr><td>+ fast-puck tracking</td><td>0.983</td><td>0.716</td><td><b>0.829</b></td><td>58</td><td>1</td><td>23</td></tr>
   <tr><td>+ size prior</td><td>0.983</td><td>0.716</td><td><b>0.829</b></td><td>58</td><td>1</td><td>23</td></tr>
 </table>
-<p>The table splits cleanly into two phases. The <b>filters</b> (player masks,
-motion rule) raise <i>precision</i>: false positives fall from 54 to 0, and by
-the motion rule every reported puck is a real one. The <b>detection and
-tracking</b> work (hysteresis masks, re-detection, fast-puck start-up,
-backfill) then raises <i>recall</i>, from 27% to 72% of visible pucks found,
-while precision stays near 1.</p>
-
-<h6>9.4 What the evaluation still says</h6>
 <ul>
-  <li><b>The size prior ties.</b> It changes only frames 610–620 (the stick blade
-  vs the puck in the net). The single sampled frame there (612) is labelled
-  uncertain, because the puck is too faint behind the mesh to place. So this
-  sample can't measure that fix. It changes nothing else, so it doesn't hurt
-  either.</li>
-  <li><b>Remaining errors</b> of the final version: 1 false positive (frame 512,
-  a mark on the net) and 23 misses. In 18 of the misses the tracker has a
-  <i>predicted</i> position but no detection: blurred or hidden pucks, pucks
-  carried on a stick blade, and pucks at the frame edge. That list is the
-  to-do list for the next iteration.</li>
-  <li><b>Caveats.</b> One video, every 4th frame, one annotator (me). A fix that
-  touches only a few frames can fall between samples. Positions come from
-  candidate centres, so this measures <i>whether</i> the puck is found, not
-  pixel-accurate localisation.</li>
+  <li><b>Two phases.</b> The filters (player masks, motion rule) raise
+  <i>precision</i>: false positives fall from 54 to 0. The detection and tracking
+  work then raises <i>recall</i> from 27% to 72% of visible pucks, while
+  precision stays near 1.</li>
+  <li><b>The size limit ties.</b> It changes only frames 610&ndash;620, and the one
+  sampled frame there (612) is labelled uncertain, so this sample can't measure
+  it. It changes nothing else.</li>
+  <li><b>Remaining errors:</b> 1 false positive (frame 512, a mark on the net)
+  and 23 misses. In 18 misses the tracker has a coasted guess but no detection:
+  blurred or hidden pucks, pucks on a stick blade, pucks at the frame edge.</li>
+  <li><b>Caveats:</b> one video, every 4th frame, one annotator (me). A fix that
+  touches only a few frames can fall between samples, and the metric measures
+  <i>whether</i> the puck is found, not pixel-accurate localisation.</li>
 </ul>
+<div class="insight">
+  <p class="insight-title">Takeaway</p>
+  <p>Measure against ground truth, not against what the system reports, and set
+  it up first. It would have shown at once that player masks and the motion
+  rule were improvements, not regressions.</p>
+</div>
 
 <!-- ===================================================================== -->
-<h4 id="limits">10. Limitations and lessons</h4>
+<h4 id="limits">9. Limitations and lessons</h4>
+<p><b>Limitations.</b></p>
 <ul>
   <li>A puck carried on a stick blade merges with the blade into one shape and
   is missed.</li>
-  <li>A puck touching a player (within 25 px of the mask) is rejected along with
-  the skates and gloves.</li>
-  <li>A stationary puck is not reported unless the "moving only" rule is turned
+  <li>A puck within 25 px of a player is rejected along with the skates and
+  gloves.</li>
+  <li>A stationary puck is not reported unless the "must move" rule is turned
   off; that is by design.</li>
-  <li>The size prior assumes this camera's zoom (about 70 px/ft) and must be
+  <li>The size limit assumes this camera's zoom (about 70 px/ft) and must be
   rescaled for other footage.</li>
 </ul>
-<p><b>Lessons.</b></p>
-<ol>
-  <li><b>Simple problems aren't always simple.</b> "Threshold the dark pixels"
-  turned into a pipeline with person segmentation, camera-motion estimation and
-  a tracker.</li>
-  <li><b>Measure against ground truth, not against what the system reports.</b>
-  My first metric, the share of frames with a detection, went <i>down</i> from
-  35.5% to 13.0% while the tracker improved. It counted wrong reports as
-  successes, and, like my audits of reported detections, it could not see the
-  pucks the tracker missed. The fix was cheap: a uniformly sampled labelled set
-  (every 4th frame), labelled in two stages so that pucks every version missed
-  are included, then scored with per-frame precision, recall and
-  \(F_1=2\mathrm{TP}/(2\mathrm{TP}+\mathrm{FP}+\mathrm{FN})\). Removing a false
-  report or finding a missed puck raises it, and reporting more without being
-  right lowers it. Set this up first: it would
-  have shown at once that player masks and the motion rule were improvements,
-  not regressions.</li>
-  <li><b>When one source of information isn't enough, look for another.</b>
-  Appearance alone could not tell the puck from skates, helmets or a net fixture.
-  Knowing where the players are, and whether a blob moves relative to the rink,
-  made the difference.</li>
-  <li><b>Debug the failure, not just the algorithm.</b> Ablate errors carefully:
-  check each stage on its own before deciding which one failed. Most late
-  "missed puck" bugs were in the tracker's start-up logic, not in detection: the
-  detector had found the puck, but the tracker never confirmed it. Finding the
-  root cause of each failure (<a href="#fixes">Section 8</a>), and keeping a
-  switch per stage so the ablation in <a href="#evaluation">Section 9</a> can
-  re-run it, mattered more than tuning thresholds or adding general
-  complexity.</li>
-</ol>
+<div class="insight">
+  <p class="insight-title">Lessons</p>
+  <ol>
+    <li><b>Simple problems aren't always simple.</b> "Threshold the dark pixels"
+    became a pipeline with person segmentation, camera-motion estimation and a
+    tracker.</li>
+    <li><b>Measure against ground truth first.</b> A uniformly sampled, two-stage
+    labelled set and per-frame F1 count both wrong reports and misses.</li>
+    <li><b>When one source of information isn't enough, add another.</b>
+    Appearance alone couldn't tell the puck from skates or a net fixture; where
+    the players are, and whether a blob moves on the rink, could.</li>
+    <li><b>Debug the failure, not just the algorithm.</b> Check each stage on its
+    own before deciding which one failed, and keep a switch per stage so every
+    fix can be measured.</li>
+  </ol>
+</div>
 
 {% endraw %}

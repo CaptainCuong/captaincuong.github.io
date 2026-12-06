@@ -352,6 +352,11 @@ a.flag_link:hover {
 .blog-post .note { background: #fffbeb; border-left: 4px solid #f59e0b; padding: 1rem 1.6rem; border-radius: 0.4rem; }
 .blog-post .why { color: #7f1d1d; }
 .blog-post .fix { color: #064e3b; }
+/* "where ..." list of symbols right after an equation */
+.blog-post .notation { list-style: none; margin: -0.4rem 0 2rem; padding: 0.7rem 1.2rem; font-size: 1.35rem;
+  background: #fafafa; border-left: 3px solid #d8d7d3; border-radius: 0.3rem; }
+.blog-post .notation li { margin-bottom: 0.3rem; }
+.blog-post .notation li:last-child { margin-bottom: 0; }
 .blog-post table { width: 100%; font-size: 1.35rem; }
 .blog-post td, .blog-post th { padding: 0.6rem 0.8rem; vertical-align: top; }
 .blog-post .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.3rem 0; }
