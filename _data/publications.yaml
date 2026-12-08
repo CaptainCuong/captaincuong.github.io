@@ -1,4 +1,12 @@
 papers:
+  - title: "Refining Problem Specifications via Trace-Level Diagnosis for Reasoning Data Synthesis"
+    image: "/assets/publications/2026_trace_diagnosis/DDS.png"
+    authors: "Myeongseob Ko, Hoang Anh Just, <span class=\"cuong_author\">Cuong Dang</span>, Feiyang Kang, Jihyun Jeong, Jing Shi, Sumiran Singh Thakur, Jiayun Wang, Gyuhak Kim, Ruoxi Jia"
+    venue: "Released Soon"
+    paper_pdf: "https://openreview.net/forum?id=HWvcN027fr"
+    paper_id: "trace_diagnosis"
+    types: ["llm", "post-train"]
+    selected: y
   - title: "SWE-MISBEHAVIOR: Benchmarking and Mitigating Boundary Violations in Software Coding Agents"
     image: "/assets/publications/2026_swe_misbehavior/SWE-Misbehavior-Sunburst-Chart.png"
     image_width: "70%"

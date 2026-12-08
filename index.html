@@ -166,7 +166,7 @@ layout: default
     <div class="tab-content">
     <div class="tab-pane active" id="papers-selected">
       {% comment %} Selected: accepted papers only (arXiv preprints go to the Preprint tab) {% endcomment %}
-      {% assign selected_papers = site.data.publications.papers | where: "selected", "y" | where_exp: "paper", "paper.venue != 'Arxiv'" %}
+      {% assign selected_papers = site.data.publications.papers | where: "selected", "y" | where_exp: "paper", "paper.venue != 'Arxiv'" | where_exp: "paper", "paper.venue != 'Released Soon'" %}
       {% for paper in selected_papers %}
         <div class="paper">
           <div class="row">
@@ -207,7 +207,9 @@ layout: default
     </div>
 
     <div class="tab-pane" id="papers-preprint">
-      {% assign preprint_papers = site.data.publications.papers | where: "venue", "Arxiv" %}
+      {% comment %} Preprint: arXiv papers and papers not yet public ("Released Soon"), newest first {% endcomment %}
+      {% assign preprint_papers = "" | split: "" %}
+      {% for paper in site.data.publications.papers %}{% if paper.venue == "Arxiv" or paper.venue == "Released Soon" %}{% assign preprint_papers = preprint_papers | push: paper %}{% endif %}{% endfor %}
       {% for paper in preprint_papers %}
         <div class="paper">
           <div class="row">

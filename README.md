@@ -102,9 +102,10 @@ Optional fields:
 
 Which tab a paper appears in:
 
-- **Selected**: accepted papers with `selected: y`, i.e. `venue` is not `"Arxiv"`.
-- **Preprint**: papers with `venue: "Arxiv"`. When a paper is accepted, change its
-  `venue` and it moves to Selected automatically.
+- **Selected**: accepted papers with `selected: y`, i.e. `venue` is neither `"Arxiv"`
+  nor `"Released Soon"`.
+- **Preprint**: papers with `venue: "Arxiv"` or `venue: "Released Soon"`. When a paper
+  is accepted, change its `venue` and it moves to Selected automatically.
 - **Topic tabs**: every paper whose `types` includes that topic.
 
 ### Add a News item
