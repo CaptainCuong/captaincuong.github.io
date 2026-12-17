@@ -357,6 +357,11 @@ a.flag_link:hover {
   background: #fafafa; border-left: 3px solid #d8d7d3; border-radius: 0.3rem; }
 .blog-post .notation li { margin-bottom: 0.3rem; }
 .blog-post .notation li:last-child { margin-bottom: 0; }
+/* "Takeaway" box at the end of a section */
+.blog-post .insight { background: #f2f8f3; border-left: 4px solid #2e7d4f; padding: 1rem 1.6rem; border-radius: 0.4rem; margin-bottom: 2.5rem; }
+.blog-post .insight p, .blog-post .insight ul { margin-bottom: 0.6rem; }
+.blog-post .insight > :last-child { margin-bottom: 0; }
+.blog-post .insight-title { font-weight: 600; color: #1f5c39; }
 .blog-post table { width: 100%; font-size: 1.35rem; }
 .blog-post td, .blog-post th { padding: 0.6rem 0.8rem; vertical-align: top; }
 .blog-post .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.3rem 0; }

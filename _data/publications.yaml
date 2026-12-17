@@ -1,11 +1,11 @@
 papers:
-  - title: "Refining Problem Specifications via Trace-Level Diagnosis for Reasoning Data Synthesis"
-    image: "/assets/publications/2026_trace_diagnosis/DDS.png"
-    authors: "Myeongseob Ko, Hoang Anh Just, <span class=\"cuong_author\">Cuong Dang</span>, Feiyang Kang, Jihyun Jeong, Jing Shi, Sumiran Singh Thakur, Jiayun Wang, Gyuhak Kim, Ruoxi Jia"
-    venue: "Released Soon"
-    paper_pdf: "https://openreview.net/forum?id=HWvcN027fr"
-    paper_id: "trace_diagnosis"
-    types: ["llm", "post-train"]
+  - title: "Selecting Long-Horizon Trajectories for Reliable and Efficient Terminal-Agent Training"
+    image: "/assets/publications/2026_terminal_agent/Terminal-Agent.png"
+    authors: "<span class=\"cuong_author\">Cuong Dang</span>, Hoang Anh Just, Ruoxi Jia"
+    venue: "ICLR 2027"
+    paper_pdf: "https://arxiv.org/abs/2610.05831"
+    paper_id: "terminal_agent"
+    types: ["llm", "post-train", "interpretability"]
     selected: y
   - title: "SWE-MISBEHAVIOR: Benchmarking and Mitigating Boundary Violations in Software Coding Agents"
     image: "/assets/publications/2026_swe_misbehavior/SWE-Misbehavior-Sunburst-Chart.png"
@@ -17,13 +17,13 @@ papers:
     paper_id: "swe_misbehavior"
     types: ["llm", "safety"]
     selected: y
-  - title: "Selecting Long-Horizon Trajectories for Reliable and Efficient Terminal-Agent Training"
-    image: "/assets/publications/2026_terminal_agent/Terminal-Agent.png"
-    authors: "<span class=\"cuong_author\">Cuong Dang</span>, Hoang Anh Just, Ruoxi Jia"
-    venue: "Arxiv"
-    paper_pdf: "https://arxiv.org/abs/2610.05831"
-    paper_id: "terminal_agent"
-    types: ["llm", "post-train", "interpretability"]
+  - title: "Refining Problem Specifications via Trace-Level Diagnosis for Reasoning Data Synthesis"
+    image: "/assets/publications/2026_trace_diagnosis/DDS.png"
+    authors: "Myeongseob Ko, Hoang Anh Just, <span class=\"cuong_author\">Cuong Dang</span>, Feiyang Kang, Jihyun Jeong, Jing Shi, Sumiran Singh Thakur, Jiayun Wang, Gyuhak Kim, Ruoxi Jia"
+    venue: "ICLR 2027"
+    paper_pdf: "https://openreview.net/forum?id=HWvcN027fr"
+    paper_id: "trace_diagnosis"
+    types: ["llm", "post-train"]
     selected: y
   - title: "Retrieved But Not Reliable: A Survey on Attacks, and Defenses in Retrieval-Augmented Generation"
     image: "/assets/publications/2026_emnlp_rag_survey/Summary.png"
