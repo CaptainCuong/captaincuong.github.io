@@ -60,7 +60,7 @@ layout: default
   <h4>👋 About</h4>
   <p>
     <p>
-      Cuong Dang is a second-year Ph.D. student in the Department of Electrical and Computer Engineering at Virginia Tech, advised by <a href="https://ruoxijia.net/">Prof. Ruoxi Jia</a>. He also closely collaborates with <a href="https://suhangwang.ist.psu.edu/">Prof. Suhang Wang</a> at Penn State. His current research focuses on post-training methods that enable coding agents to recursively self-improve. He also has research experience in mathematical reasoning, safety, uncertainty quantification, retrieval-augmented generation, interpretability, graph neural networks, and diffusion. His papers have been accepted at top NLP and data mining conferences, including <span class="conf conf_acl">ACL</span>, <span class="conf conf_emnlp">EMNLP</span>, <span class="conf conf_kdd">KDD</span>, <span class="conf conf_colm">COLM</span>, and <span class="conf conf_iclr">ICLR</span>. Feel free to <a href="mailto:{{ site.data.main_info.email }}">reach out</a> to talk if your interests align!
+      Cuong Dang is a second-year Ph.D. student in the Department of Electrical and Computer Engineering at Virginia Tech, advised by <a href="https://ruoxijia.net/">Prof. Ruoxi Jia</a>. He also closely collaborates with <a href="https://suhangwang.ist.psu.edu/">Prof. Suhang Wang</a> at Penn State. His current research focuses on post-training methods that enable coding agents to recursively self-improve. He also has research experience in mathematical reasoning, safety, uncertainty quantification, retrieval-augmented generation, interpretability, graph neural networks, and diffusion. His papers have been accepted at top NLP and data mining conferences, including <span class="conf conf_acl">ACL</span>, <span class="conf conf_emnlp">EMNLP</span>, <span class="conf conf_kdd">KDD</span>, <span class="conf conf_colm">COLM</span>, and <span class="conf conf_iclr">ICLR</span>. He is always happy to chat about research and share his work, so don't hesitate to <a href="mailto:{{ site.data.main_info.email }}">reach out</a>!
     </p>
     <p>
       Click on keywords below to see papers organized by topics:
@@ -172,7 +172,13 @@ layout: default
     <div class="tab-pane active" id="papers-selected">
       {% comment %} Selected: accepted papers only (arXiv preprints go to the Preprint tab) {% endcomment %}
       {% assign selected_papers = site.data.publications.papers | where: "selected", "y" | where_exp: "paper", "paper.venue != 'Arxiv'" | where_exp: "paper", "paper.venue != 'Released Soon'" %}
+      {% assign prev_year = "" %}
       {% for paper in selected_papers %}
+        {% assign paper_year = paper.venue | strip | slice: -4, 4 %}
+        {% if paper_year != prev_year %}
+          <h5 class="paper-year">{{ paper_year }}</h5>
+          {% assign prev_year = paper_year %}
+        {% endif %}
         <div class="paper">
           <div class="row">
             <div class="four columns">

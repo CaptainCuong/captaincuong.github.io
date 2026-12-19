@@ -16,6 +16,12 @@ h4 {
   margin-top: 5px; }
 .paper {
   margin-bottom: 20px }
+.paper-year {
+  color: var(--accent);
+  font-weight: 600;
+  margin: 25px 0 15px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--accent-line); }
 .paper .title {
   /*text-transform: uppercase; */}
 .paper p {
@@ -427,7 +433,7 @@ html body .turn_red { color: #dc2626; }
 html body span.cuong_author { color: var(--accent-dark); font-style: normal; text-decoration: underline; text-underline-offset: 0.2em; }
 
 /* News dates */
-.news-date { color: var(--muted); font-variant-numeric: tabular-nums; }
+.news-date { color: #c2410c; font-variant-numeric: tabular-nums; }
 
 /* Publication tabs */
 html body ul.tab-nav li .active.button { color: var(--accent); text-decoration: none; border-top: 2px solid var(--accent); }
